@@ -104,6 +104,13 @@ class VBox:
             raise VBoxError(f"couldn't find the folder of VM {name!r}")
         return Path(cfg).parent
 
+    def controllers(self, name: str) -> list[str]:
+        """Names of a VM's storage controllers (empty in a dry run)."""
+        if self.dry_run:
+            return []
+        info = _key_values(self.run("showvminfo", name, "--machinereadable", change=False))
+        return [v for k, v in sorted(info.items()) if k.startswith("storagecontrollername")]
+
     def detect_iso(self, iso: Path) -> dict[str, str]:
         """What VirtualBox makes of an ISO: OSTypeId, OSVersion, IsInstallSupported..."""
         if not self.exe:

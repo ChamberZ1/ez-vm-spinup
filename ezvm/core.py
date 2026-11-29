@@ -99,6 +99,10 @@ def resource_warnings(cpus: int, memory_mb: int) -> list[str]:
     return warnings
 
 
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "vm"
 
@@ -174,7 +178,7 @@ def _from_iso(spec, source, arch, name, vbox, log, progress, cache) -> Result:
         unattended = False  # ARM VMs get a different VirtualBox layout; keep to the plain installer
 
     cpus, memory, disk = _fill(spec, ostype, log)
-    log(f"Creating VM {name}: {cpus} CPUs, {memory} MB memory, {disk} GB disk")
+    log(f"Creating VM {name}: {plural(cpus, 'CPU')}, {memory} MB memory, {disk} GB disk")
     try:
         if arch == "arm64":
             _create_arm(vbox, name, ostype, cpus, memory, disk, iso)
@@ -188,6 +192,8 @@ def _from_iso(spec, source, arch, name, vbox, log, progress, cache) -> Result:
                 "Afterwards, remove the ISO under Settings > Storage."])
         generated = spec.password is None
         password = spec.password if spec.password is not None else secrets.token_urlsafe(9)
+        if generated:  # before the install starts the VM: a running VM's settings are locked
+            vbox.run("modifyvm", name, "--description", f"Created by ez-vm-spinup. Login: {spec.user} / {password}")
         _unattended(vbox, name, iso, spec, password, log)
     except BaseException:
         if not vbox.dry_run:
@@ -198,9 +204,7 @@ def _from_iso(spec, source, arch, name, vbox, log, progress, cache) -> Result:
                 pass
         raise
 
-    if generated and not vbox.dry_run:
-        vbox.run("modifyvm", name, "--description", f"Created by ez-vm-spinup. Login: {spec.user} / {password}")
-    notes = ["The OS installs by itself now; it can take 10-40 minutes and reboots along the way."]
+    notes =["The OS installs by itself now; it can take 10-40 minutes and reboots along the way."]
     if spec.start == "none":
         notes = ["The install begins the first time you start the VM."]
     return Result(name, (spec.user, password), generated, notes)
@@ -231,23 +235,28 @@ def _create_x64(vbox: VBox, name, ostype, cpus, memory, disk, iso: Path | None) 
 
 
 def _create_arm(vbox: VBox, name, ostype, cpus, memory, disk, iso: Path) -> None:
-    """An ARM VM: VirtualBox's own ARM defaults, plus a VirtIO disk and the ISO in a DVD drive."""
+    """An ARM VM: VirtualBox's own ARM defaults (EFI, USB keyboard and tablet, a VirtIO SCSI
+    controller), plus a disk and the ISO in a DVD drive on that controller."""
     vbox.run("createvm", "--name", name, "--ostype", ostype, "--platform-architecture=arm",
              "--default", "--register")
     vbox.run("modifyvm", name, "--cpus", str(cpus), "--memory", str(memory), "--nic1", "nat",
              "--clipboard-mode", "bidirectional", "--drag-and-drop", "bidirectional")
+    existing = vbox.controllers(name)
+    controller = existing[0] if existing else "VirtioSCSI"
+    if not existing:
+        vbox.run("storagectl", name, "--name", controller, "--add", "virtio", "--controller", "VirtIO")
     disk_path = vbox.vm_folder(name) / f"{name}.vdi"
     vbox.run("createmedium", "disk", "--filename", str(disk_path), "--size", str(disk * 1024), "--format", "VDI")
-    vbox.run("storagectl", name, "--name", "VirtIO", "--add", "virtio", "--controller", "VirtIO",
-             "--portcount", "2")
-    vbox.run("storageattach", name, "--storagectl", "VirtIO", "--port", "0", "--device", "0",
+    vbox.run("storageattach", name, "--storagectl", controller, "--port", "0", "--device", "0",
              "--type", "hdd", "--medium", str(disk_path))
-    vbox.run("storageattach", name, "--storagectl", "VirtIO", "--port", "1", "--device", "0",
+    vbox.run("storageattach", name, "--storagectl", controller, "--port", "1", "--device", "0",
              "--type", "dvddrive", "--medium", str(iso))
 
 
 def _unattended(vbox: VBox, name: str, iso: Path, spec: Spec, password: str, log) -> None:
-    fd, pw_file = tempfile.mkstemp(prefix="ezvm-")
+    tmp = cache_dir() / "tmp"  # not %TEMP%, which sits under AppData (see cache_dir)
+    tmp.mkdir(parents=True, exist_ok=True)
+    fd, pw_file = tempfile.mkstemp(prefix="ezvm-", dir=tmp)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(password)
@@ -289,7 +298,7 @@ def _prebuilt(spec, source, name, vbox, log, progress, cache) -> Result:
             raise VBoxError(f"no .vbox file inside {archive.name}")
         uuid, _ = read_vbox_identity(vbox_file)
 
-    log(f"Creating VM {name} from the image: {cpus} CPUs, {memory} MB memory")
+    log(f"Creating VM {name} from the image: {plural(cpus, 'CPU')}, {memory} MB memory")
     # Register the unpacked image as a template just long enough to clone it, so it can
     # be cloned again for the next VM.
     already = uuid in vbox.vms().values()

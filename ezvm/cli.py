@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .catalog import ARCHES, CATALOG, host_arch
-from .core import Spec, get_image, host_cpus, host_memory_mb, spin_up, suggested
+from .core import Spec, get_image, host_cpus, host_memory_mb, plural, spin_up, suggested
 from .download import DownloadError, cache_dir
 from .vbox import INSTALL_URL, WINGET_ID, VBox, VBoxError, find_vboxmanage
 
@@ -50,10 +50,10 @@ class ConsoleProgress:
 
 def cmd_list(args) -> int:
     cpus, ram, arch = host_cpus(), host_memory_mb(), host_arch()
-    print(f"This PC: {ARCHES[arch]}, {cpus} CPUs, {f'{ram} MB' if ram else 'unknown'} memory\n")
+    print(f"This PC: {ARCHES[arch]}, {plural(cpus, 'CPU')}, {f'{ram} MB' if ram else 'unknown'} memory\n")
     for image in CATALOG.values():
         c, m, d = suggested(image)
-        print(f"  {image.key:<10}{image.title}  (defaults here: {c} CPUs, {m} MB, {d} GB disk)")
+        print(f"  {image.key:<10}{image.title}  (defaults here: {plural(c, 'CPU')}, {m} MB, {d} GB disk)")
         for a, label in ARCHES.items():
             if a in image.sources:
                 src = image.sources[a]
@@ -61,7 +61,7 @@ def cmd_list(args) -> int:
                 print(f"  {'':<10}  {label}: {src.notes}{login}")
             else:
                 print(f"  {'':<10}  {label}: not available")
-    print("\nOr bring your own ISO: ezvm up --iso path\\to\\file.iso")
+    print(f"\nOr bring your own ISO: ezvm up --iso {Path('isos', 'file.iso')}")
     return 0
 
 

@@ -27,11 +27,9 @@ class DownloadError(RuntimeError):
 
 
 def cache_dir() -> Path:
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    else:
-        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return base / "ez-vm-spinup"
+    # Deliberately not under AppData on Windows: Microsoft Store apps (Store Python included) get a
+    # private copy of AppData, and VirtualBox can't open files saved there.
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ez-vm-spinup"
 
 
 def _hash_into(h, path: Path, progress: Progress, label: str) -> None:
