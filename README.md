@@ -32,7 +32,9 @@ ezvm up kali --dry-run                  # show the steps without doing them
 ezvm destroy win-lab                    # delete a VM and its disks (asks first)
 ```
 
-`ezvm up --help` lists every option, including `--arch`, `--no-start` and `--time-zone`. Downloads are cached and resume if interrupted.
+`ezvm up --help` lists every option, including `--arch`, `--no-start` and `--time-zone`.
+
+Each run checks for the latest release. Downloads are kept in `~/.cache/ez-vm-spinup` and resume if interrupted. Once a newer release is downloaded, older ones are deleted unless a VM still uses them. When offline, it uses the newest release already downloaded.
 
 ## Images
 

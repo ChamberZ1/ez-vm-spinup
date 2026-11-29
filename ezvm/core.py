@@ -5,6 +5,7 @@ import ctypes
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,8 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .catalog import ARCHES, Image, Source, host_arch, resolve
-from .download import Progress, cache_dir, extract, fetch
+from .catalog import ARCHES, Image, Source, host_arch, resolve, version_key
+from .download import DownloadError, Progress, cache_dir, extract, fetch
 from .vbox import VBox, VBoxError
 
 START_MODES = ("gui", "headless", "none")
@@ -141,17 +142,82 @@ def spin_up(spec: Spec, vbox: VBox, log: Callable[[str], None] = print,
 
 
 def get_image(source: Source, log=print, progress: Progress = None, cache: Path | None = None,
-              dry_run: bool = False) -> Path:
-    """Download the latest release of a catalog image (or reuse the cached copy)."""
+              dry_run: bool = False, vbox: VBox | None = None) -> Path:
+    """Download the latest release of a catalog image (or reuse the cached copy).
+
+    Offline, falls back to the newest copy already downloaded. Once the latest release is in,
+    older downloads of the same image are deleted, unless VirtualBox still uses them (vbox)."""
+    cache = cache or cache_dir()
+    downloads = cache / "downloads"
     log("Looking up the latest release")
-    release = resolve(source)
-    dest = (cache or cache_dir()) / "downloads" / release.filename
+    try:
+        release = resolve(source)
+    except (OSError, LookupError) as e:
+        reason = getattr(e, "reason", None) or e
+        cached = cached_downloads(source, downloads)
+        if not cached:
+            raise DownloadError(f"couldn't look up the latest release ({reason}), "
+                                "and there's no earlier download to use instead") from e
+        log(f"Couldn't check for a newer release ({reason}); using the one already downloaded: {cached[0].name}")
+        return cached[0]
+    dest = downloads / release.filename
     log(f"Latest: {release.filename}")
     if dry_run and not dest.exists():
         log(f"  would download {release.url} to {dest}"
             + ("" if release.sha256 else " (no published checksum found to verify it)"))
-        return dest
-    return fetch(release.url, dest, release.sha256, progress, log)
+    else:
+        dest = fetch(release.url, dest, release.sha256, progress, log)
+    remove_old_downloads(source, cache, dest, log, vbox, dry_run)
+    return dest
+
+
+def _matches(source: Source, filename: str) -> re.Match | None:
+    return re.fullmatch(source.pattern, filename) if source.pattern else None
+
+
+def cached_downloads(source: Source, downloads: Path) -> list[Path]:
+    """Complete, checked downloads of this image in the cache, newest first."""
+    found = []
+    for marker in downloads.glob("*.ok"):
+        path = marker.with_name(marker.name[:-3])
+        if (m := _matches(source, path.name)) and path.is_file():
+            found.append((version_key(m.group("ver")), path))
+    return [path for _, path in sorted(found, reverse=True)]
+
+
+def _same(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def remove_old_downloads(source: Source, cache: Path, keep: Path, log=print, vbox: VBox | None = None,
+                         dry_run: bool = False) -> None:
+    """Delete other releases of this image (with partial downloads and unpacked copies), keeping `keep`."""
+    downloads = cache / "downloads"
+    names = {re.sub(r"\.(ok|part)$", "", p.name) for p in downloads.glob("*")} if downloads.is_dir() else set()
+    old = sorted(n for n in names if n != keep.name and _matches(source, n))
+    if not old:
+        return
+    try:
+        in_use = vbox.media_paths() if vbox and vbox.exe else []
+    except VBoxError:
+        in_use = []
+    for name in old:
+        file, unpacked = downloads / name, cache / "unpacked" / Path(name).stem
+        used = [p for p in in_use if _same(p, file) or any(_same(parent, unpacked) for parent in p.parents)]
+        if used:
+            log(f"Keeping the older {name}: VirtualBox still uses it ({used[0]})")
+            continue
+        if dry_run:
+            log(f"  would delete the older {name}")
+            continue
+        try:
+            for p in (file, file.with_name(name + ".ok"), file.with_name(name + ".part")):
+                p.unlink(missing_ok=True)
+            if unpacked.is_dir():
+                shutil.rmtree(unpacked)
+            log(f"Deleted the older {name}")
+        except OSError as e:
+            log(f"Couldn't delete the older {name} ({e}); delete it from {downloads} yourself")
 
 
 def _fill(spec: Spec, ostype: str | None, log) -> tuple[int, int, int]:
@@ -172,7 +238,7 @@ def _from_iso(spec, source, arch, name, vbox, log, progress, cache) -> Result:
         unattended = info.get("IsInstallSupported", "on" if info.get("OSTypeId") else "off") == "on"
         log(f"VirtualBox sees this ISO as: {info.get('OSVersion') or ostype}")
     else:
-        iso = get_image(source, log, progress, cache, vbox.dry_run)
+        iso = get_image(source, log, progress, cache, vbox.dry_run, vbox)
         ostype, unattended = source.ostype, source.unattended
     if arch == "arm64":
         unattended = False  # ARM VMs get a different VirtualBox layout; keep to the plain installer
@@ -286,7 +352,7 @@ def _prebuilt(spec, source, name, vbox, log, progress, cache) -> Result:
         log("Note: a prebuilt image keeps its own disk size; ignoring the disk setting")
     if spec.password is not None:
         log(f"Note: a prebuilt image has a fixed login ({'/'.join(source.login)}); change it inside the VM")
-    archive = get_image(source, log, progress, cache, vbox.dry_run)
+    archive = get_image(source, log, progress, cache, vbox.dry_run, vbox)
     cpus, memory, _ = _fill(spec, source.ostype, log)
 
     if vbox.dry_run and not archive.exists():

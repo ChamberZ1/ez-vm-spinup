@@ -48,8 +48,10 @@ class Source:
     unattended: bool = True  # VirtualBox can run the installer by itself
     login: tuple[str, str] | None = None  # fixed login of a prebuilt image
     # Found through a published checksum list...
+    # Regex for the file name; the "ver" group is the version. Also how older downloads in the cache
+    # are recognised (for cleanup, and for working offline).
+    pattern: str = ""
     base_url: str = ""
-    pattern: str = ""  # regex for the file name; the "ver" group is the version
     sums_file: str = "SHA256SUMS"
     # ...or a fixed download link, plus the page where its SHA-256 is published
     link: str = ""
@@ -85,6 +87,7 @@ CATALOG: dict[str, Image] = {
                 link="https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us",
                 hash_page="https://go.microsoft.com/fwlink/?LinkId=2382606",
                 hash_pattern=r"EN-US DVD9 \(SHA256\)[\s\S]{0,300}?([0-9A-Fa-f]{64})",
+                pattern=r"(?P<ver>\d+\.\d+)\.[\w.-]*_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us\.iso",
             )},
             missing={"arm64": "Microsoft has no free Windows 11 ARM image to download. "
                               "Get an ARM ISO yourself and use it as your own ISO (--iso FILE)."},
@@ -144,7 +147,7 @@ def parse_sums(text: str) -> dict[str, str]:
     return sums
 
 
-def _version_key(version: str) -> list[tuple[int, int | str]]:
+def version_key(version: str) -> list[tuple[int, int | str]]:
     return [(0, int(p)) if p.isdigit() else (1, p) for p in re.findall(r"\d+|[a-z]+", version)]
 
 
@@ -154,7 +157,7 @@ def pick_latest(sums: dict[str, str], pattern: str) -> tuple[str, str, str]:
     for name, sha in sums.items():
         m = re.fullmatch(pattern, name)
         if m:
-            matches.append((_version_key(m.group("ver")), m.group("ver"), name, sha))
+            matches.append((version_key(m.group("ver")), m.group("ver"), name, sha))
     if not matches:
         raise LookupError(f"no file matching {pattern!r} in the checksum list")
     _, version, name, sha = max(matches)

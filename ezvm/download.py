@@ -50,7 +50,9 @@ def fetch(url: str, dest: Path, sha256: str | None, progress: Progress = None, l
     sha256 = sha256.lower() if sha256 else None
     marker = dest.with_name(dest.name + ".ok")
     if dest.exists():
-        if marker.exists() and marker.read_text().strip() == f"{sha256 or 'unverified'} {dest.stat().st_size}":
+        saved_sha, _, saved_size = (marker.read_text().strip() if marker.exists() else "").partition(" ")
+        # No checksum this time (its page was unreachable): a complete earlier download still counts.
+        if saved_size == str(dest.stat().st_size) and (saved_sha == sha256 or (sha256 is None and saved_sha)):
             log(f"Using cached {dest.name}")
             return dest
         if sha256:

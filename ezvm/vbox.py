@@ -111,6 +111,14 @@ class VBox:
         info = _key_values(self.run("showvminfo", name, "--machinereadable", change=False))
         return [v for k, v in sorted(info.items()) if k.startswith("storagecontrollername")]
 
+    def media_paths(self) -> list[Path]:
+        """Disk and ISO files VirtualBox knows about (attached to a VM or listed in its media manager)."""
+        paths = []
+        for kind in ("dvds", "hdds"):
+            out = self.run("list", kind, change=False)
+            paths += [Path(m.group(1).strip()) for m in re.finditer(r"^Location:\s*(.+)$", out, re.M)]
+        return paths
+
     def detect_iso(self, iso: Path) -> dict[str, str]:
         """What VirtualBox makes of an ISO: OSTypeId, OSVersion, IsInstallSupported..."""
         if not self.exe:

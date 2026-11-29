@@ -133,6 +133,15 @@ class DownloadTests(unittest.TestCase):
             self.assertFalse(dest.exists())
             self.assertFalse(dest.with_name("img.iso.part").exists())
 
+    def test_cached_copy_survives_missing_checksum(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "img.iso"
+            dest.write_bytes(b"data")
+            dest.with_name("img.iso.ok").write_text(f"{'a' * 64} 4")
+            logs = []
+            fetch("file:///nonexistent", dest, None, log=logs.append)  # checksum page down: keep it
+            self.assertEqual(logs, ["Using cached img.iso"])
+
     def test_fetch_without_checksum_warns(self):
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / "src.iso"
@@ -140,6 +149,60 @@ class DownloadTests(unittest.TestCase):
             logs = []
             fetch(src.as_uri(), Path(d) / "img.iso", None, log=logs.append)
             self.assertTrue(any("can't be verified" in l for l in logs))
+
+
+class CacheTests(unittest.TestCase):
+    KALI = CATALOG["kali"].source("x64")
+
+    def make_cache(self, d, *names):
+        downloads = Path(d) / "downloads"
+        downloads.mkdir()
+        for name in names:
+            (downloads / name).write_bytes(b"x")
+            (downloads / (name + ".ok")).write_text(f"{'0' * 64} 1")
+        return downloads
+
+    def test_windows_pattern_matches_real_file_name(self):
+        name = "26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso"
+        m = core._matches(CATALOG["windows"].source("x64"), name)
+        self.assertEqual(m.group("ver"), "26300.9457")
+
+    def test_offline_uses_newest_download(self):
+        with tempfile.TemporaryDirectory() as d:
+            downloads = self.make_cache(d, "kali-linux-2025.10-virtualbox-amd64.7z",
+                                        "kali-linux-2026.3-virtualbox-amd64.7z", "kali-linux-2026.3-installer-arm64.iso")
+            (downloads / "kali-linux-2026.4-virtualbox-amd64.7z.part").write_bytes(b"x")  # unfinished: not usable
+            logs = []
+            with mock.patch.object(core, "resolve", side_effect=OSError("no network")):
+                path = core.get_image(self.KALI, log=logs.append, cache=Path(d))
+            self.assertEqual(path.name, "kali-linux-2026.3-virtualbox-amd64.7z")
+            self.assertIn("no network", logs[-1])
+
+    def test_offline_without_download_explains(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(core, "resolve", side_effect=OSError("no network")):
+            with self.assertRaisesRegex(Exception, "no earlier download"):
+                core.get_image(self.KALI, log=lambda _: None, cache=Path(d))
+
+    def test_new_release_deletes_older_ones_unless_in_use(self):
+        old, older, new = ("kali-linux-2026.2-virtualbox-amd64.7z", "kali-linux-2025.10-virtualbox-amd64.7z",
+                           "kali-linux-2026.3-virtualbox-amd64.7z")
+        with tempfile.TemporaryDirectory() as d:
+            downloads = self.make_cache(d, old, older, new, "kali-linux-2026.3-installer-arm64.iso")
+            (downloads / "kali-linux-2026.1-virtualbox-amd64.7z.part").write_bytes(b"x")
+            for name in (old, older):
+                (Path(d) / "unpacked" / Path(name).stem / "vm").mkdir(parents=True)
+            vbox = mock.Mock(exe="VBoxManage")
+            vbox.media_paths.return_value = [Path(d) / "unpacked" / Path(older).stem / "vm" / "disk.vmdk"]
+            release = Release(self.KALI, "2026.3", new, "https://example.invalid/" + new, "0" * 64)
+            with mock.patch.object(core, "resolve", return_value=release), \
+                    mock.patch.object(core, "fetch", return_value=downloads / new):
+                core.get_image(self.KALI, log=lambda _: None, cache=Path(d), vbox=vbox)
+            left = sorted(p.name for p in downloads.iterdir())
+            self.assertEqual(left, sorted([older, older + ".ok", new, new + ".ok",  # older is still in use
+                                           "kali-linux-2026.3-installer-arm64.iso",  # other processor: untouched
+                                           "kali-linux-2026.3-installer-arm64.iso.ok"]))
+            self.assertFalse((Path(d) / "unpacked" / Path(old).stem).exists())
+            self.assertTrue((Path(d) / "unpacked" / Path(older).stem).exists())
 
 
 if __name__ == "__main__":

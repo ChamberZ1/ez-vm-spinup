@@ -104,7 +104,8 @@ def cmd_up(args) -> int:
 
 def cmd_download(args) -> int:
     source = CATALOG[args.image].source(args.arch or host_arch())
-    print(get_image(source, progress=ConsoleProgress(), cache=args.cache_dir))
+    vbox = VBox() if find_vboxmanage() else None  # so cleanup keeps files VirtualBox still uses
+    print(get_image(source, progress=ConsoleProgress(), cache=args.cache_dir, vbox=vbox))
     return 0
 
 
