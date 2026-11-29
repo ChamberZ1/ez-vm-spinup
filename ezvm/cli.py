@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .catalog import CATALOG
+from .catalog import ARCHES, CATALOG, host_arch
 from .core import Spec, get_image, host_cpus, host_memory_mb, spin_up, suggested
 from .download import DownloadError, cache_dir
 from .vbox import INSTALL_URL, WINGET_ID, VBox, VBoxError, find_vboxmanage
@@ -49,15 +49,19 @@ class ConsoleProgress:
 
 
 def cmd_list(args) -> int:
-    cpus, ram = host_cpus(), host_memory_mb()
-    print(f"This PC: {cpus} CPUs, {f'{ram} MB' if ram else 'unknown'} memory\n")
+    cpus, ram, arch = host_cpus(), host_memory_mb(), host_arch()
+    print(f"This PC: {ARCHES[arch]}, {cpus} CPUs, {f'{ram} MB' if ram else 'unknown'} memory\n")
     for image in CATALOG.values():
         c, m, d = suggested(image)
-        size = f", {d} GB disk" if d else ""
-        login = f"  login {'/'.join(image.login)}" if image.login else ""
-        print(f"  {image.key:<16}{image.title}")
-        print(f"  {'':<16}defaults here: {c} CPUs, {m} MB{size}; {image.notes}{login}")
-    print("\nOr bring your own ISO (including Windows): ezvm up --iso path\\to\\file.iso")
+        print(f"  {image.key:<10}{image.title}  (defaults here: {c} CPUs, {m} MB, {d} GB disk)")
+        for a, label in ARCHES.items():
+            if a in image.sources:
+                src = image.sources[a]
+                login = f"; login {'/'.join(src.login)}" if src.login else ""
+                print(f"  {'':<10}  {label}: {src.notes}{login}")
+            else:
+                print(f"  {'':<10}  {label}: not available")
+    print("\nOr bring your own ISO: ezvm up --iso path\\to\\file.iso")
     return 0
 
 
@@ -69,7 +73,7 @@ def _spec(args) -> Spec:
             raise SystemExit("Passwords don't match")
     return Spec(
         image=CATALOG[args.image] if args.image else None,
-        iso=Path(args.iso) if args.iso else None,
+        iso=Path(args.iso) if args.iso else None, arch=args.arch,
         name=args.name, cpus=args.cpus, memory_mb=args.memory, disk_gb=args.disk,
         user=args.user, password=password, full_name=args.full_name,
         start="none" if args.no_start else "headless" if args.headless else "gui",
@@ -99,7 +103,8 @@ def cmd_up(args) -> int:
 
 
 def cmd_download(args) -> int:
-    print(get_image(CATALOG[args.image], progress=ConsoleProgress(), cache=args.cache_dir))
+    source = CATALOG[args.image].source(args.arch or host_arch())
+    print(get_image(source, progress=ConsoleProgress(), cache=args.cache_dir))
     return 0
 
 
@@ -155,6 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     up = sub.add_parser("up", help="get an image, create the VM and start it")
     up.add_argument("image", nargs="?", choices=list(CATALOG), metavar="IMAGE", help="image name from `ezvm list`")
     up.add_argument("--iso", help="use your own ISO file instead of a listed image")
+    up.add_argument("--arch", choices=list(ARCHES), help="processor type (default: this PC's)")
     up.add_argument("--name", help="VM name (default: the image name, numbered if taken)")
     up.add_argument("--cpus", type=int, help="number of CPUs (default: fitted to this PC)")
     up.add_argument("--memory", type=int, metavar="MB", help="memory in MB (default: fitted to this PC)")
@@ -174,6 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     dl = sub.add_parser("download", help="only download (and verify) an image")
     dl.add_argument("image", choices=list(CATALOG), metavar="IMAGE")
+    dl.add_argument("--arch", choices=list(ARCHES), help="processor type (default: this PC's)")
     dl.add_argument("--cache-dir", type=Path)
     dl.set_defaults(func=cmd_download)
 

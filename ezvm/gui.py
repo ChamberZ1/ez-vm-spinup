@@ -9,7 +9,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .catalog import CATALOG
+from .catalog import ARCHES, CATALOG, host_arch
 from .core import Spec, host_cpus, host_memory_mb, spin_up, suggested
 from .vbox import INSTALL_URL, WINGET_ID, VBox, find_vboxmanage
 
@@ -35,12 +35,23 @@ class App:
         row += 1
 
         ttk.Label(f, text="Image").grid(row=row, column=0, sticky="w", pady=(10, 2))
-        self.choices = {f"{i.title}  ({i.notes})": i for i in CATALOG.values()}
+        self.choices = {i.title: i for i in CATALOG.values()}
         self.image_var = tk.StringVar(value=next(iter(self.choices)))
         image_box = ttk.Combobox(f, textvariable=self.image_var, state="readonly",
                                  values=[*self.choices, CUSTOM])
         image_box.grid(row=row, column=1, columnspan=2, sticky="ew", pady=(10, 2))
         image_box.bind("<<ComboboxSelected>>", lambda _: self.on_image())
+        row += 1
+
+        ttk.Label(f, text="Processor").grid(row=row, column=0, sticky="w", pady=2)
+        self.arch_choices = {f"Auto: {ARCHES[host_arch()]}": None, **{v: k for k, v in ARCHES.items()}}
+        self.arch_var = tk.StringVar(value=next(iter(self.arch_choices)))
+        arch_box = ttk.Combobox(f, textvariable=self.arch_var, state="readonly", values=list(self.arch_choices))
+        arch_box.grid(row=row, column=1, columnspan=2, sticky="ew", pady=2)
+        arch_box.bind("<<ComboboxSelected>>", lambda _: self.on_image())
+        row += 1
+        self.image_note = ttk.Label(f, foreground="gray", wraplength=420)
+        self.image_note.grid(row=row, column=1, columnspan=2, sticky="w")
         row += 1
 
         ttk.Label(f, text="ISO file").grid(row=row, column=0, sticky="w")
@@ -69,9 +80,6 @@ class App:
         row = self._field(f, row, "Username", self.user_entry, "")
         self.pw_entry = ttk.Entry(f, textvariable=self.pw_var, show="•")
         row = self._field(f, row, "Password", self.pw_entry, "blank: generate one")
-        self.login_note = ttk.Label(f, foreground="gray")
-        self.login_note.grid(row=row, column=1, columnspan=2, sticky="w")
-        row += 1
 
         ttk.Label(f, text="When ready").grid(row=row, column=0, sticky="w", pady=(6, 0))
         self.start_var = tk.StringVar(value="gui")
@@ -117,6 +125,14 @@ class App:
     def image(self):
         return self.choices.get(self.image_var.get())
 
+    def arch(self):
+        """The chosen processor type; None means this PC's."""
+        return self.arch_choices.get(self.arch_var.get())
+
+    def source(self):
+        image = self.image()
+        return image.sources.get(self.arch() or host_arch()) if image else None
+
     def check_virtualbox(self):
         exe = find_vboxmanage()
         if exe:
@@ -131,14 +147,34 @@ class App:
             self.install_button.grid(row=0, column=2, sticky="e")
 
     def on_image(self):
-        image = self.image()
+        image, source = self.image(), self.source()
+        arch = self.arch() or host_arch()
         custom = image is None
         for w in (self.iso_entry, self.browse):
             w.config(state="normal" if custom else "disabled")
-        prebuilt = bool(image and image.kind == "prebuilt")
-        for w in (self.disk_box, self.user_entry, self.pw_entry):
-            w.config(state="disabled" if prebuilt else "normal")
-        self.login_note.config(text=f"Prebuilt image: login is {'/'.join(image.login)}" if prebuilt else "")
+        prebuilt = bool(source and source.kind == "prebuilt")
+        manual = bool(source and not source.unattended) or (custom and arch == "arm64")
+        self.disk_box.config(state="disabled" if prebuilt else "normal")
+        for w in (self.user_entry, self.pw_entry):
+            w.config(state="disabled" if prebuilt or manual else "normal")
+
+        go = True
+        if custom:
+            note = "VirtualBox installs it by itself if it recognises the OS; otherwise you click through it."
+            if arch == "arm64":
+                note = "ARM: you click through the OS installer yourself and create the account there."
+        elif not source:
+            note, go = image.missing.get(arch, f"No {ARCHES[arch]} version of this image."), False
+        else:
+            note = source.notes
+            if prebuilt:
+                note += f". Login: {'/'.join(source.login)}"
+            elif manual:
+                note += ". You create the account in the installer."
+        if arch != host_arch():
+            note += f"\nThis PC is {ARCHES[host_arch()]}, so VirtualBox can't run this VM here."
+        self.image_note.config(text=note, foreground="gray" if go else "red")
+        self.go.config(state="normal" if go and not self.busy else "disabled")
         self.set_defaults(*suggested(image))
 
     def set_defaults(self, cpus, memory, disk):
@@ -182,9 +218,10 @@ class App:
         iso = self.iso_var.get().strip()
         if image is None and not iso:
             raise ValueError("Choose an ISO file")
-        prebuilt = bool(image and image.kind == "prebuilt")
+        source = self.source()
+        prebuilt = bool(source and source.kind == "prebuilt")
         return Spec(
-            image=image, iso=Path(iso) if image is None else None,
+            image=image, iso=Path(iso) if image is None else None, arch=self.arch(),
             name=self.name_var.get().strip() or None,
             cpus=self.cpus_var.get(), memory_mb=self.mem_var.get(),
             disk_gb=None if prebuilt else self.disk_var.get(),

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .catalog import Image, resolve
+from .catalog import ARCHES, Image, Source, host_arch, resolve
 from .download import Progress, cache_dir, extract, fetch
 from .vbox import VBox, VBoxError
 
@@ -25,6 +25,7 @@ class Spec:
     """What to build. None means "pick a sensible default"."""
     image: Image | None = None  # a catalog image, or None with iso set
     iso: Path | None = None  # your own ISO file
+    arch: str | None = None  # "x64" or "arm64"; None: this PC's
     name: str | None = None
     cpus: int | None = None
     memory_mb: int | None = None
@@ -72,22 +73,19 @@ def host_memory_mb() -> int | None:
         return None
 
 
-def base_defaults(image: Image | None, ostype: str | None = None) -> tuple[int, int, int]:
-    """(cpus, memory MB, disk GB) an image wants, before fitting it to this PC."""
-    if image:
-        return image.cpus, image.memory_mb, image.disk_gb
-    if ostype and ostype.startswith("Windows"):
-        return 2, 4096, 64
-    return 2, 2048, 25
-
-
 def suggested(image: Image | None, ostype: str | None = None) -> tuple[int, int, int]:
-    """Defaults fitted to this PC: at most half its CPUs and half its memory."""
-    cpus, memory, disk = base_defaults(image, ostype)
+    """(cpus, memory MB, disk GB) fitted to this PC: at most half its CPUs and half its memory,
+    but never below what the OS needs to install."""
+    if image:
+        cpus, memory, disk, floor = image.cpus, image.memory_mb, image.disk_gb, image.min_memory_mb
+    elif ostype and ostype.startswith("Windows"):
+        cpus, memory, disk, floor = 2, 4096, 64, 4096
+    else:
+        cpus, memory, disk, floor = 2, 2048, 25, 1024
     cpus = max(1, min(cpus, host_cpus() // 2))
     ram = host_memory_mb()
     if ram:
-        memory = max(1024, min(memory, ram // 2 // 256 * 256))
+        memory = max(floor, min(memory, ram // 2 // 256 * 256))
     return cpus, memory, disk
 
 
@@ -97,7 +95,7 @@ def resource_warnings(cpus: int, memory_mb: int) -> list[str]:
         warnings.append(f"{cpus} CPUs is more than this PC has ({host_cpus()})")
     ram = host_memory_mb()
     if ram and memory_mb > ram - 2048:
-        warnings.append(f"{memory_mb} MB leaves less than 2 GB of this PC's {ram} MB for Windows itself")
+        warnings.append(f"{memory_mb} MB leaves less than 2 GB of this PC's {ram} MB for itself")
     return warnings
 
 
@@ -121,26 +119,33 @@ def spin_up(spec: Spec, vbox: VBox, log: Callable[[str], None] = print,
         raise ValueError(f"start must be one of {START_MODES}")
     if not spec.image and not spec.iso:
         raise ValueError("pick an image or an ISO file")
+    arch = spec.arch or host_arch()
+    if arch not in ARCHES:
+        raise ValueError(f"processor type must be one of {', '.join(ARCHES)}")
+    source = spec.image.source(arch) if spec.image else None  # LookupError if there's none
+    if arch != host_arch():
+        log(f"Warning: this PC is {ARCHES[host_arch()]}; VirtualBox can't run {ARCHES[arch]} VMs on it")
     cache = cache or cache_dir()
 
     if spec.name and spec.name in vbox.vms():
         raise VBoxError(f"a VM named {spec.name!r} already exists")
     name = spec.name or free_name(vbox, spec.image.key if spec.image else slug(spec.iso.stem))
 
-    if spec.image and spec.image.kind == "prebuilt":
-        return _prebuilt(spec, name, vbox, log, progress, cache)
-    return _from_iso(spec, name, vbox, log, progress, cache)
+    if source and source.kind == "prebuilt":
+        return _prebuilt(spec, source, name, vbox, log, progress, cache)
+    return _from_iso(spec, source, arch, name, vbox, log, progress, cache)
 
 
-def get_image(image: Image, log=print, progress: Progress = None, cache: Path | None = None,
+def get_image(source: Source, log=print, progress: Progress = None, cache: Path | None = None,
               dry_run: bool = False) -> Path:
     """Download the latest release of a catalog image (or reuse the cached copy)."""
-    log(f"Looking up the latest {image.title}")
-    release = resolve(image)
+    log("Looking up the latest release")
+    release = resolve(source)
     dest = (cache or cache_dir()) / "downloads" / release.filename
-    log(f"Latest is {release.version}: {release.filename}")
+    log(f"Latest: {release.filename}")
     if dry_run and not dest.exists():
-        log(f"  would download {release.url} to {dest}")
+        log(f"  would download {release.url} to {dest}"
+            + ("" if release.sha256 else " (no published checksum found to verify it)"))
         return dest
     return fetch(release.url, dest, release.sha256, progress, log)
 
@@ -153,50 +158,34 @@ def _fill(spec: Spec, ostype: str | None, log) -> tuple[int, int, int]:
     return cpus, memory, disk
 
 
-def _from_iso(spec, name, vbox, log, progress, cache) -> Result:
+def _from_iso(spec, source, arch, name, vbox, log, progress, cache) -> Result:
     if spec.iso:
         iso = Path(spec.iso).expanduser().resolve()
         if not iso.is_file():
             raise FileNotFoundError(f"no ISO at {iso}")
         info = vbox.detect_iso(iso)
-        ostype = info.get("OSTypeId") or "Other_64"
+        ostype = info.get("OSTypeId") or ("Other_arm64" if arch == "arm64" else "Other_64")
         unattended = info.get("IsInstallSupported", "on" if info.get("OSTypeId") else "off") == "on"
         log(f"VirtualBox sees this ISO as: {info.get('OSVersion') or ostype}")
     else:
-        iso = get_image(spec.image, log, progress, cache, vbox.dry_run)
-        ostype, unattended = spec.image.ostype, True
+        iso = get_image(source, log, progress, cache, vbox.dry_run)
+        ostype, unattended = source.ostype, source.unattended
+    if arch == "arm64":
+        unattended = False  # ARM VMs get a different VirtualBox layout; keep to the plain installer
 
     cpus, memory, disk = _fill(spec, ostype, log)
-    windows = ostype.startswith("Windows")
     log(f"Creating VM {name}: {cpus} CPUs, {memory} MB memory, {disk} GB disk")
-
-    vbox.run("createvm", "--name", name, "--ostype", ostype, "--register")
     try:
-        vbox.run(
-            "modifyvm", name, "--cpus", str(cpus), "--memory", str(memory), "--vram", "128",
-            "--graphicscontroller", "vboxsvga" if windows else "vmsvga", "--ioapic", "on",
-            "--nic1", "nat", "--clipboard-mode", "bidirectional", "--drag-and-drop", "bidirectional",
-        )
-        if windows:
-            vbox.run("modifyvm", name, "--firmware", "efi")
-            if ostype.startswith("Windows11"):
-                vbox.run("modifyvm", name, "--tpm-type", "2.0")
-        disk_path = vbox.vm_folder(name) / f"{name}.vdi"
-        vbox.run("createmedium", "disk", "--filename", str(disk_path), "--size", str(disk * 1024), "--format", "VDI")
-        vbox.run("storagectl", name, "--name", "SATA", "--add", "sata", "--controller", "IntelAhci")
-        vbox.run("storageattach", name, "--storagectl", "SATA", "--port", "0", "--device", "0",
-                 "--type", "hdd", "--medium", str(disk_path))
-        vbox.run("storagectl", name, "--name", "IDE", "--add", "ide", "--controller", "PIIX4")
-
+        if arch == "arm64":
+            _create_arm(vbox, name, ostype, cpus, memory, disk, iso)
+        else:
+            _create_x64(vbox, name, ostype, cpus, memory, disk, iso if not unattended else None)
         if not unattended:
-            vbox.run("storageattach", name, "--storagectl", "IDE", "--port", "0", "--device", "0",
-                     "--type", "dvddrive", "--medium", str(iso))
             if spec.start != "none":
                 vbox.start(name, spec.start)
             return Result(name, None, notes=[
-                "VirtualBox can't install this OS by itself: finish its installer in the VM window, "
-                "then remove the ISO under Settings > Storage."])
-
+                "Click through the OS installer in the VM window and create your account there. "
+                "Afterwards, remove the ISO under Settings > Storage."])
         generated = spec.password is None
         password = spec.password if spec.password is not None else secrets.token_urlsafe(9)
         _unattended(vbox, name, iso, spec, password, log)
@@ -211,10 +200,50 @@ def _from_iso(spec, name, vbox, log, progress, cache) -> Result:
 
     if generated and not vbox.dry_run:
         vbox.run("modifyvm", name, "--description", f"Created by ez-vm-spinup. Login: {spec.user} / {password}")
-    notes = ["The OS installs by itself now; it can take 10-30 minutes and reboots when done."]
+    notes = ["The OS installs by itself now; it can take 10-40 minutes and reboots along the way."]
     if spec.start == "none":
         notes = ["The install begins the first time you start the VM."]
     return Result(name, (spec.user, password), generated, notes)
+
+
+def _create_x64(vbox: VBox, name, ostype, cpus, memory, disk, iso: Path | None) -> None:
+    """An x86-64 VM with a SATA disk and an IDE DVD drive (iso: insert it, for a manual install)."""
+    windows = ostype.startswith("Windows")
+    vbox.run("createvm", "--name", name, "--ostype", ostype, "--register")
+    vbox.run(
+        "modifyvm", name, "--cpus", str(cpus), "--memory", str(memory), "--vram", "128",
+        "--graphicscontroller", "vboxsvga" if windows else "vmsvga", "--ioapic", "on",
+        "--nic1", "nat", "--clipboard-mode", "bidirectional", "--drag-and-drop", "bidirectional",
+    )
+    if windows:  # Windows 11 setup checks for UEFI and TPM 2.0
+        vbox.run("modifyvm", name, "--firmware", "efi")
+        if ostype.startswith("Windows11"):
+            vbox.run("modifyvm", name, "--tpm-type", "2.0")
+    disk_path = vbox.vm_folder(name) / f"{name}.vdi"
+    vbox.run("createmedium", "disk", "--filename", str(disk_path), "--size", str(disk * 1024), "--format", "VDI")
+    vbox.run("storagectl", name, "--name", "SATA", "--add", "sata", "--controller", "IntelAhci")
+    vbox.run("storageattach", name, "--storagectl", "SATA", "--port", "0", "--device", "0",
+             "--type", "hdd", "--medium", str(disk_path))
+    vbox.run("storagectl", name, "--name", "IDE", "--add", "ide", "--controller", "PIIX4")
+    if iso:
+        vbox.run("storageattach", name, "--storagectl", "IDE", "--port", "0", "--device", "0",
+                 "--type", "dvddrive", "--medium", str(iso))
+
+
+def _create_arm(vbox: VBox, name, ostype, cpus, memory, disk, iso: Path) -> None:
+    """An ARM VM: VirtualBox's own ARM defaults, plus a VirtIO disk and the ISO in a DVD drive."""
+    vbox.run("createvm", "--name", name, "--ostype", ostype, "--platform-architecture=arm",
+             "--default", "--register")
+    vbox.run("modifyvm", name, "--cpus", str(cpus), "--memory", str(memory), "--nic1", "nat",
+             "--clipboard-mode", "bidirectional", "--drag-and-drop", "bidirectional")
+    disk_path = vbox.vm_folder(name) / f"{name}.vdi"
+    vbox.run("createmedium", "disk", "--filename", str(disk_path), "--size", str(disk * 1024), "--format", "VDI")
+    vbox.run("storagectl", name, "--name", "VirtIO", "--add", "virtio", "--controller", "VirtIO",
+             "--portcount", "2")
+    vbox.run("storageattach", name, "--storagectl", "VirtIO", "--port", "0", "--device", "0",
+             "--type", "hdd", "--medium", str(disk_path))
+    vbox.run("storageattach", name, "--storagectl", "VirtIO", "--port", "1", "--device", "0",
+             "--type", "dvddrive", "--medium", str(iso))
 
 
 def _unattended(vbox: VBox, name: str, iso: Path, spec: Spec, password: str, log) -> None:
@@ -243,14 +272,13 @@ def read_vbox_identity(vbox_file: Path) -> tuple[str, str]:
     return machine.get("uuid", "").strip("{}"), machine.get("name", "")
 
 
-def _prebuilt(spec, name, vbox, log, progress, cache) -> Result:
-    image = spec.image
+def _prebuilt(spec, source, name, vbox, log, progress, cache) -> Result:
     if spec.disk_gb:
         log("Note: a prebuilt image keeps its own disk size; ignoring the disk setting")
     if spec.password is not None:
-        log(f"Note: a prebuilt image has a fixed login ({'/'.join(image.login)}); change it inside the VM")
-    archive = get_image(image, log, progress, cache, vbox.dry_run)
-    cpus, memory, _ = _fill(spec, image.ostype, log)
+        log(f"Note: a prebuilt image has a fixed login ({'/'.join(source.login)}); change it inside the VM")
+    archive = get_image(source, log, progress, cache, vbox.dry_run)
+    cpus, memory, _ = _fill(spec, source.ostype, log)
 
     if vbox.dry_run and not archive.exists():
         vbox_file, uuid = Path("<unpacked image>") / "image.vbox", "<image uuid>"
@@ -273,7 +301,7 @@ def _prebuilt(spec, name, vbox, log, progress, cache) -> Result:
         if not already:
             vbox.run("unregistervm", uuid)
     vbox.run("modifyvm", name, "--cpus", str(cpus), "--memory", str(memory),
-             "--description", f"Created by ez-vm-spinup. Login: {'/'.join(image.login)}")
+             "--description", f"Created by ez-vm-spinup. Login: {'/'.join(source.login)}")
     if spec.start != "none":
         vbox.start(name, spec.start)
-    return Result(name, image.login, notes=["Change the default password after you log in: run passwd."])
+    return Result(name, source.login, notes=["Change the default password after you log in: run passwd."])

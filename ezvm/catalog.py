@@ -1,59 +1,110 @@
-"""The images ez-vm-spinup knows how to fetch, and how to find their latest release."""
+"""The images ez-vm-spinup knows how to fetch, per processor type, and how to find their latest release."""
 from __future__ import annotations
 
+import ctypes
+import os
+import platform
 import re
+import subprocess
+import sys
+import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 USER_AGENT = "ez-vm-spinup (+https://github.com/ChamberZ1/ez-vm-spinup)"
+
+ARCHES = {"x64": "x86-64 (Intel/AMD)", "arm64": "ARM64 (Apple Silicon, Snapdragon)"}
+
+
+def host_arch() -> str:
+    """The processor type of this PC: "x64" or "arm64"."""
+    if os.name == "nt":
+        try:  # x64 Python on an ARM PC reports AMD64, so ask Windows for the real chip
+            from ctypes import wintypes
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            k32.IsWow64Process2.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.USHORT),
+                                            ctypes.POINTER(wintypes.USHORT)]
+            process, native = wintypes.USHORT(), wintypes.USHORT()
+            if k32.IsWow64Process2(k32.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)):
+                return "arm64" if native.value == 0xAA64 else "x64"
+        except (AttributeError, OSError):
+            pass
+    if sys.platform == "darwin":
+        try:  # Python running under Rosetta on Apple Silicon reports x86_64
+            if subprocess.check_output(["sysctl", "-n", "sysctl.proc_translated"], text=True).strip() == "1":
+                return "arm64"
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return "arm64" if platform.machine().lower() in ("arm64", "aarch64", "armv8l") else "x64"
+
+
+@dataclass(frozen=True)
+class Source:
+    """One downloadable image for one processor type."""
+    kind: str  # "iso": install from an ISO. "prebuilt": a ready-made VirtualBox VM (.7z)
+    ostype: str  # VirtualBox guest OS type
+    notes: str = ""
+    unattended: bool = True  # VirtualBox can run the installer by itself
+    login: tuple[str, str] | None = None  # fixed login of a prebuilt image
+    # Found through a published checksum list...
+    base_url: str = ""
+    pattern: str = ""  # regex for the file name; the "ver" group is the version
+    sums_file: str = "SHA256SUMS"
+    # ...or a fixed download link, plus the page where its SHA-256 is published
+    link: str = ""
+    hash_page: str = ""
+    hash_pattern: str = ""
 
 
 @dataclass(frozen=True)
 class Image:
     key: str
     title: str
-    kind: str  # "iso": installed from an ISO, unattended. "prebuilt": a ready-made VirtualBox VM.
-    base_url: str  # folder that holds the files and their checksum list
-    pattern: str  # regex for the file name; the "ver" group is the version
-    ostype: str  # VirtualBox guest OS type
-    cpus: int = 2
-    memory_mb: int = 2048
-    disk_gb: int = 20
-    sums_file: str = "SHA256SUMS"
-    login: tuple[str, str] | None = None  # fixed login of a prebuilt image
-    notes: str = ""
+    cpus: int
+    memory_mb: int
+    disk_gb: int
+    min_memory_mb: int = 1024
+    sources: dict[str, Source] = field(default_factory=dict)  # by processor type
+    missing: dict[str, str] = field(default_factory=dict)  # processor type -> why there's no image
+
+    def source(self, arch: str) -> Source:
+        if arch in self.sources:
+            return self.sources[arch]
+        raise LookupError(self.missing.get(arch, f"{self.title} has no {ARCHES.get(arch, arch)} version"))
 
 
 CATALOG: dict[str, Image] = {
     image.key: image
     for image in (
         Image(
-            "ubuntu-desktop", "Ubuntu 24.04 LTS Desktop", "iso",
-            "https://releases.ubuntu.com/24.04/",
-            r"ubuntu-(?P<ver>24\.04(?:\.\d+)*)-desktop-amd64\.iso",
-            "Ubuntu_64", memory_mb=4096, disk_gb=30,
-            notes="about 6 GB to download",
+            "windows", "Windows 11 Enterprise (90-day evaluation)", cpus=2, memory_mb=4096, disk_gb=64,
+            min_memory_mb=4096,
+            sources={"x64": Source(
+                "iso", "Windows11_64", notes="about 8 GB; free for 90 days, then it asks for a licence",
+                link="https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us",
+                hash_page="https://go.microsoft.com/fwlink/?LinkId=2382606",
+                hash_pattern=r"EN-US DVD9 \(SHA256\)[\s\S]{0,300}?([0-9A-Fa-f]{64})",
+            )},
+            missing={"arm64": "Microsoft has no free Windows 11 ARM image to download. "
+                              "Get an ARM ISO yourself and use it as your own ISO (--iso FILE)."},
         ),
         Image(
-            "ubuntu-server", "Ubuntu 24.04 LTS Server", "iso",
-            "https://releases.ubuntu.com/24.04/",
-            r"ubuntu-(?P<ver>24\.04(?:\.\d+)*)-live-server-amd64\.iso",
-            "Ubuntu_64", memory_mb=2048, disk_gb=20,
-            notes="about 3 GB to download, no desktop",
-        ),
-        Image(
-            "debian", "Debian stable (netinst)", "iso",
-            "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/",
-            r"debian-(?P<ver>\d+\.\d+\.\d+)-amd64-netinst\.iso",
-            "Debian_64", memory_mb=2048, disk_gb=20,
-            notes="under 1 GB to download; the rest comes from the internet during install",
-        ),
-        Image(
-            "kali", "Kali Linux (prebuilt VirtualBox VM)", "prebuilt",
-            "https://cdimage.kali.org/current/",
-            r"kali-linux-(?P<ver>\d{4}\.\d+[a-z]?)-virtualbox-amd64\.7z",
-            "Debian_64", memory_mb=4096, disk_gb=0, login=("kali", "kali"),
-            notes="about 3 GB to download; ready to use, no install step",
+            "kali", "Kali Linux", cpus=2, memory_mb=4096, disk_gb=40,
+            sources={
+                "x64": Source(
+                    "prebuilt", "Debian_64", login=("kali", "kali"),
+                    notes="about 3 GB; Kali's ready-made VirtualBox VM, no install step",
+                    base_url="https://cdimage.kali.org/current/",
+                    pattern=r"kali-linux-(?P<ver>\d{4}\.\d+[a-z]?)-virtualbox-amd64\.7z",
+                ),
+                "arm64": Source(
+                    "iso", "Debian_arm64", unattended=False,
+                    notes="about 4 GB; Kali's installer, which you click through yourself",
+                    base_url="https://cdimage.kali.org/current/",
+                    pattern=r"kali-linux-(?P<ver>\d{4}\.\d+[a-z]?)-installer-arm64\.iso",
+                ),
+            },
         ),
     )
 }
@@ -61,17 +112,26 @@ CATALOG: dict[str, Image] = {
 
 @dataclass(frozen=True)
 class Release:
-    image: Image
+    source: Source
     version: str
     filename: str
     url: str
-    sha256: str
+    sha256: str | None  # None: the publisher's checksum couldn't be found
+
+
+def _open(url: str, timeout: float = 30):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=timeout)
 
 
 def fetch_text(url: str, timeout: float = 30) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with _open(url, timeout) as response:
         return response.read().decode("utf-8", errors="replace")
+
+
+def final_url(url: str) -> str:
+    """Where a redirecting download link ends up (without downloading the file)."""
+    with _open(url) as response:
+        return response.url
 
 
 def parse_sums(text: str) -> dict[str, str]:
@@ -101,8 +161,17 @@ def pick_latest(sums: dict[str, str], pattern: str) -> tuple[str, str, str]:
     return version, name, sha
 
 
-def resolve(image: Image) -> Release:
+def resolve(source: Source) -> Release:
     """Look up the newest release of an image and its published checksum."""
-    sums = parse_sums(fetch_text(image.base_url + image.sums_file))
-    version, filename, sha = pick_latest(sums, image.pattern)
-    return Release(image, version, filename, image.base_url + filename, sha)
+    if source.link:
+        url = final_url(source.link)
+        filename = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
+        try:
+            m = re.search(source.hash_pattern, fetch_text(source.hash_page))
+            sha = m.group(1).lower() if m else None
+        except OSError:
+            sha = None
+        return Release(source, filename, filename, url, sha)
+    sums = parse_sums(fetch_text(source.base_url + source.sums_file))
+    version, filename, sha = pick_latest(sums, source.pattern)
+    return Release(source, version, filename, source.base_url + filename, sha)

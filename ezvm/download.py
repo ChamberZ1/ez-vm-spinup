@@ -45,22 +45,27 @@ def _hash_into(h, path: Path, progress: Progress, label: str) -> None:
                 progress(label, done, total)
 
 
-def fetch(url: str, dest: Path, sha256: str, progress: Progress = None, log: Log = print) -> Path:
-    """Download url to dest unless a verified copy is already there."""
-    sha256 = sha256.lower()
+def fetch(url: str, dest: Path, sha256: str | None, progress: Progress = None, log: Log = print) -> Path:
+    """Download url to dest unless a verified copy is already there.
+
+    sha256=None downloads without checking (used only when the publisher's checksum can't be found)."""
+    sha256 = sha256.lower() if sha256 else None
     marker = dest.with_name(dest.name + ".ok")
     if dest.exists():
-        if marker.exists() and marker.read_text().strip() == f"{sha256} {dest.stat().st_size}":
+        if marker.exists() and marker.read_text().strip() == f"{sha256 or 'unverified'} {dest.stat().st_size}":
             log(f"Using cached {dest.name}")
             return dest
-        log(f"Checking existing {dest.name}")
-        h = hashlib.sha256()
-        _hash_into(h, dest, progress, "Checking")
-        if h.hexdigest() == sha256:
-            marker.write_text(f"{sha256} {dest.stat().st_size}")
-            return dest
-        log("Existing copy doesn't match its checksum; downloading again")
+        if sha256:
+            log(f"Checking existing {dest.name}")
+            h = hashlib.sha256()
+            _hash_into(h, dest, progress, "Checking")
+            if h.hexdigest() == sha256:
+                marker.write_text(f"{sha256} {dest.stat().st_size}")
+                return dest
+            log("Existing copy doesn't match its checksum; downloading again")
         dest.unlink()
+    if not sha256:
+        log("Warning: couldn't find the publisher's checksum, so this download can't be verified")
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
@@ -98,12 +103,12 @@ def fetch(url: str, dest: Path, sha256: str, progress: Progress = None, log: Log
     except (urllib.error.URLError, OSError) as e:
         raise DownloadError(f"download interrupted ({e}); run again to resume") from e
 
-    if h.hexdigest() != sha256:
+    if sha256 and h.hexdigest() != sha256:
         part.unlink(missing_ok=True)
         raise DownloadError(f"{dest.name} doesn't match its published SHA-256; deleted it, try again")
     os.replace(part, dest)
-    marker.write_text(f"{sha256} {dest.stat().st_size}")
-    log(f"Downloaded and verified {dest.name}")
+    marker.write_text(f"{sha256 or 'unverified'} {dest.stat().st_size}")
+    log(f"Downloaded {'and verified ' if sha256 else ''}{dest.name}")
     return dest
 
 
