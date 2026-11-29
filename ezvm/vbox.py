@@ -115,7 +115,10 @@ class VBox:
         """What VirtualBox makes of an ISO: OSTypeId, OSVersion, IsInstallSupported..."""
         if not self.exe:
             return {}
-        return _key_values(self.run("unattended", "detect", f"--iso={iso}", "--machine-readable", change=False))
+        try:
+            return _key_values(self.run("unattended", "detect", f"--iso={iso}", "--machine-readable", change=False))
+        except VBoxError:  # an ISO VirtualBox doesn't recognise makes detect fail outright
+            return {}
 
     def start(self, name: str, mode: str) -> None:
         self.run("startvm", name, "--type", mode)

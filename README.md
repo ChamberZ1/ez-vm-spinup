@@ -51,5 +51,5 @@ For Windows, the user is `user` unless you set `--user`. If you don't give a pas
 - **Windows is x64, English (US) only, and expires after 90 days.** For Windows on ARM, use your own ISO with `--iso`. Microsoft changes the download link each yearly release, so `ezvm/catalog.py` needs updating then.
 - **VMs only run on a PC with the same processor type.** You can choose another type, but VirtualBox won't start that VM on this PC.
 - **ARM VMs need you to click through the installer.** Kali for ARM and any ISO on ARM.
-- **Early version.** It has so far been checked only with dry runs and tests, not a full install on real VirtualBox.
-- **Slower on some Windows PCs.** If Hyper-V, WSL2 or Memory Integrity is on, VirtualBox runs slower (a turtle icon in the VM window).
+- **Tested on** Windows 11 and Kali Linux hosts with VirtualBox 7.2, x86-64 only. ARM VMs haven't been started yet, only created.
+- **Hyper-V, WSL2 or Memory Integrity on Windows makes VirtualBox slower** (a turtle icon in the VM window). A VM can also freeze on a black screen when it restarts itself, for example during Windows Setup. Close its window, choose *Power off*, then start it again in VirtualBox; Setup carries on.
