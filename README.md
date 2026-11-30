@@ -50,7 +50,7 @@ For Windows, the user is `user` unless you set `--user`. If you don't give a pas
 ## Limitations
 
 - **No macOS.** Apple doesn't publish macOS images, its licence only allows macOS VMs on Mac hardware, and VirtualBox can't run macOS guests. On a Mac, use [UTM](https://mac.getutm.app/) instead.
-- **Windows is x64, English (US) only, and expires after 90 days.** For Windows on ARM, use your own ISO with `--iso`. Microsoft changes the download link each yearly release, so `ezvm/catalog.py` needs updating then.
+- **Windows is x64, English (US) only, and expires after 90 days.** For Windows on ARM, use your own ISO with `--iso`. Microsoft changes the download link with each yearly release. A monthly GitHub check opens an issue when that happens, and updating [`links.json`](links.json) fixes it for everyone without reinstalling.
 - **VMs only run on a PC with the same processor type.** You can choose another type, but VirtualBox won't start that VM on this PC.
 - **ARM VMs need you to click through the installer.** Kali for ARM and any ISO on ARM.
 - **Tested on** Windows 11 and Kali Linux hosts with VirtualBox 7.2, x86-64 only. ARM VMs haven't been started yet, only created.

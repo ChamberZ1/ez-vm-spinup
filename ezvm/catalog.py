@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ctypes
+import functools
+import json
 import os
 import platform
 import re
@@ -9,9 +11,13 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 USER_AGENT = "ez-vm-spinup (+https://github.com/ChamberZ1/ez-vm-spinup)"
+# Download links that change over time (Microsoft's, yearly) are read from this file on the main branch,
+# so fixing one there reaches everyone without reinstalling. The links below are the fallback.
+LINKS_URL = "https://raw.githubusercontent.com/ChamberZ1/ez-vm-spinup/main/links.json"
+MICROSOFT_LINK = "https://go.microsoft.com/fwlink/"
 
 ARCHES = {"x64": "x86-64 (Intel/AMD)", "arm64": "ARM64 (Apple Silicon, Snapdragon)"}
 
@@ -57,6 +63,7 @@ class Source:
     link: str = ""
     hash_page: str = ""
     hash_pattern: str = ""
+    links_key: str = ""  # entry in links.json that can replace link, hash_page and hash_pattern
 
 
 @dataclass(frozen=True)
@@ -87,6 +94,7 @@ CATALOG: dict[str, Image] = {
                 link="https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us",
                 hash_page="https://go.microsoft.com/fwlink/?LinkId=2382606",
                 hash_pattern=r"EN-US DVD9 \(SHA256\)[\s\S]{0,300}?([0-9A-Fa-f]{64})",
+                links_key="windows-x64",
                 pattern=r"(?P<ver>\d+\.\d+)\.[\w.-]*_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us\.iso",
             )},
             missing={"arm64": "Microsoft has no free Windows 11 ARM image to download. "
@@ -164,17 +172,43 @@ def pick_latest(sums: dict[str, str], pattern: str) -> tuple[str, str, str]:
     return version, name, sha
 
 
+@functools.lru_cache(maxsize=None)
+def published_links() -> dict:
+    """links.json from the main branch, or {} if it can't be read."""
+    try:
+        links = json.loads(fetch_text(LINKS_URL, timeout=5))
+    except (OSError, ValueError):
+        return {}
+    return links if isinstance(links, dict) else {}
+
+
+def apply_links(source: Source, links: dict) -> Source:
+    """The source with its links.json entry applied. Only Microsoft's own redirect links are accepted."""
+    entry = links.get(source.links_key) if source.links_key else None
+    if not isinstance(entry, dict):
+        return source
+    link, page, pattern = entry.get("link"), entry.get("hash_page"), entry.get("hash_pattern")
+    if not all(isinstance(u, str) and u.startswith(MICROSOFT_LINK) for u in (link, page)):
+        return source
+    return replace(source, link=link, hash_page=page,
+                   hash_pattern=pattern if isinstance(pattern, str) and pattern else source.hash_pattern)
+
+
 def resolve(source: Source) -> Release:
     """Look up the newest release of an image and its published checksum."""
     if source.link:
+        source = apply_links(source, published_links())
         url = final_url(source.link)
         filename = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
+        name_match = re.fullmatch(source.pattern, filename) if source.pattern else None
+        if source.pattern and not name_match:  # retired links tend to redirect to some web page instead
+            raise LookupError(f"the download link no longer leads to the expected file (it goes to {url})")
         try:
-            m = re.search(source.hash_pattern, fetch_text(source.hash_page))
-            sha = m.group(1).lower() if m else None
+            hash_match = re.search(source.hash_pattern, fetch_text(source.hash_page))
+            sha = hash_match.group(1).lower() if hash_match else None
         except OSError:
             sha = None
-        return Release(source, filename, filename, url, sha)
+        return Release(source, name_match.group("ver") if name_match else filename, filename, url, sha)
     sums = parse_sums(fetch_text(source.base_url + source.sums_file))
     version, filename, sha = pick_latest(sums, source.pattern)
     return Release(source, version, filename, source.base_url + filename, sha)

@@ -1,5 +1,6 @@
 """Offline tests. Run with: python -m unittest discover tests"""
 import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,12 +33,32 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(pick_latest(sums, arm.pattern)[1], "kali-linux-2026.3-installer-arm64.iso")
 
     def test_windows_link_and_hash_page(self):
-        final = "https://software-static.download.prss.microsoft.com/dbazure/26300.9457_CLIENTENTERPRISEEVAL_x64FRE_en-us.iso"
-        with mock.patch.object(catalog, "final_url", return_value=final), \
+        name = "26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso"
+        final = "https://software-static.download.prss.microsoft.com/dbazure/" + name
+        with mock.patch.object(catalog, "published_links", return_value={}), \
+                mock.patch.object(catalog, "final_url", return_value=final), \
                 mock.patch.object(catalog, "fetch_text", return_value=WIN_HASH_PAGE):
             release = catalog.resolve(CATALOG["windows"].source("x64"))
-        self.assertEqual(release.filename, "26300.9457_CLIENTENTERPRISEEVAL_x64FRE_en-us.iso")
+        self.assertEqual((release.filename, release.version), (name, "26300.9457"))
         self.assertEqual(release.sha256, "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38")
+
+    def test_retired_windows_link_is_noticed(self):
+        with mock.patch.object(catalog, "published_links", return_value={}), \
+                mock.patch.object(catalog, "final_url", return_value="https://www.bing.com/?ref=go&linkid=1"):
+            with self.assertRaisesRegex(LookupError, "no longer leads"):
+                catalog.resolve(CATALOG["windows"].source("x64"))
+
+    def test_links_file_overrides_only_with_microsoft_links(self):
+        source = CATALOG["windows"].source("x64")
+        new = {"link": "https://go.microsoft.com/fwlink/?LinkId=9", "hash_page": "https://go.microsoft.com/fwlink/?LinkId=10"}
+        self.assertEqual(catalog.apply_links(source, {"windows-x64": new}).link, new["link"])
+        bad = dict(new, link="https://example.com/windows.iso")
+        self.assertEqual(catalog.apply_links(source, {"windows-x64": bad}), source)
+
+    def test_repo_links_file_matches_built_in_fallback(self):
+        links = json.loads((Path(__file__).resolve().parents[1] / "links.json").read_text())
+        source = CATALOG["windows"].source("x64")
+        self.assertEqual(catalog.apply_links(source, links), source)
 
     def test_missing_image_explains_why(self):
         with self.assertRaisesRegex(LookupError, "--iso"):

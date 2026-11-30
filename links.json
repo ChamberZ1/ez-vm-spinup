@@ -1,0 +1,7 @@
+{
+  "windows-x64": {
+    "link": "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us",
+    "hash_page": "https://go.microsoft.com/fwlink/?LinkId=2382606",
+    "hash_pattern": "EN-US DVD9 \\(SHA256\\)[\\s\\S]{0,300}?([0-9A-Fa-f]{64})"
+  }
+}

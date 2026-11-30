@@ -1,0 +1,38 @@
+name: Check Windows download link
+
+# Monthly, and whenever links.json or this check changes. A failing monthly (or manual) run opens an
+# issue; a failing push run just shows a red X on the commit.
+on:
+  schedule:
+    - cron: "17 8 1 * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - links.json
+      - ezvm/catalog.py
+      - .github/scripts/check_windows_link.py
+      - .github/workflows/check-windows-link.yml
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/scripts/check_windows_link.py
+      - name: Open an issue
+        if: failure() && github.event_name != 'push' && hashFiles('issue.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Windows download link needs updating
+        run: |
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq length)
+          if [ "$open" = "0" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file issue.md
+          else
+            echo "An issue is already open."
+          fi
