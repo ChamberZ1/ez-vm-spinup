@@ -29,6 +29,15 @@ cd ez-vm-spinup
 pipx install -e . && pipx ensurepath                # or skip this and run: python3 -m ezvm
 ```
 
+macOS (with [Homebrew](https://brew.sh)). Install VirtualBox from virtualbox.org first; on an Intel Mac, allow Oracle's extension under System Settings > Privacy & Security and restart. Apple Silicon Macs only run ARM VMs (see Images).
+
+```
+brew install python python-tk pipx git
+git clone https://github.com/ChamberZ1/ez-vm-spinup
+cd ez-vm-spinup
+pipx install -e . && pipx ensurepath
+```
+
 ## Use
 
 ```
@@ -36,8 +45,9 @@ ezvm gui                                # the window
 ezvm list                               # images and the defaults for your PC
 ezvm up kali                            # download, create, start
 ezvm up windows                         # same; Windows then installs itself (15-30 min)
-ezvm up windows --cpus 4 --memory 8192 --disk 100 --name win-lab   # your own sizes
-ezvm up windows --user lab --ask-password --headless             # your own login, no window
+ezvm up <image> --cpus 4 --memory 8192 --name lab   # your own sizes; <image> is kali or windows
+ezvm up <image> --headless              # no VM window
+ezvm up windows --disk 100 --user lab --ask-password   # disk size and login: Windows and ISOs only
 ezvm up --iso D:\isos\other.iso         # your own ISO
 ezvm up kali --dry-run                  # show the steps without doing them
 ezvm vms                                # your VMs and their names
@@ -65,5 +75,5 @@ For Windows, the user is `user` unless you set `--user`. If you don't give a pas
 - **Windows is x64, English (US) only, and expires after 90 days.** For Windows on ARM, use your own ISO with `--iso`. Microsoft changes the download link with each yearly release. A monthly GitHub check opens an issue when that happens, and updating [`links.json`](links.json) fixes it for everyone without reinstalling.
 - **VMs only run on a PC with the same processor type.** You can choose another type, but VirtualBox won't start that VM on this PC.
 - **ARM VMs need you to click through the installer.** Kali for ARM and any ISO on ARM.
-- **Tested on** Windows 11 and Kali Linux hosts with VirtualBox 7.2, x86-64 only. ARM VMs haven't been started yet, only created.
+- **Tested on** Windows 11 and Kali Linux hosts with VirtualBox 7.2, x86-64 only. Not yet tried on a Mac, and ARM VMs haven't been started yet, only created.
 - **Hyper-V, WSL2 or Memory Integrity on Windows makes VirtualBox slower** (a turtle icon in the VM window). A VM can also freeze on a black screen when it restarts itself, for example during Windows Setup. Close its window, choose *Power off*, then start it again in VirtualBox; Setup carries on.
