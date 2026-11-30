@@ -109,9 +109,11 @@ def slug(text: str) -> str:
 
 
 def free_name(vbox: VBox, base: str) -> str:
+    """base, or base-2, base-3... : not a registered VM, and no folder left over from a deleted one."""
     taken = set(vbox.vms())
+    folder = None if vbox.dry_run else vbox.machine_folder()
     name, n = base, 2
-    while name in taken:
+    while name in taken or (folder and (folder / name).exists()):
         name, n = f"{base}-{n}", n + 1
     return name
 
@@ -134,6 +136,10 @@ def spin_up(spec: Spec, vbox: VBox, log: Callable[[str], None] = print,
 
     if spec.name and spec.name in vbox.vms():
         raise VBoxError(f"a VM named {spec.name!r} already exists")
+    folder = None if vbox.dry_run else vbox.machine_folder()
+    if spec.name and folder and (folder / spec.name).exists():
+        raise VBoxError(f"the folder {folder / spec.name} is left over from a deleted VM; "
+                        "delete it or pick another name")
     name = spec.name or free_name(vbox, spec.image.key if spec.image else slug(spec.iso.stem))
 
     if source and source.kind == "prebuilt":

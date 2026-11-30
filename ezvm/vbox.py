@@ -104,6 +104,12 @@ class VBox:
             raise VBoxError(f"couldn't find the folder of VM {name!r}")
         return Path(cfg).parent
 
+    def machine_folder(self) -> Path | None:
+        """Where VirtualBox puts new VMs (None in a dry run or if unknown)."""
+        out = self.run("list", "systemproperties", change=False)
+        m = re.search(r"^Default machine folder:\s*(.+)$", out, re.M)
+        return Path(m.group(1).strip()) if m else None
+
     def controllers(self, name: str) -> list[str]:
         """Names of a VM's storage controllers (empty in a dry run)."""
         if self.dry_run:
@@ -131,15 +137,28 @@ class VBox:
     def start(self, name: str, mode: str) -> None:
         self.run("startvm", name, "--type", mode)
 
-    def delete_vm(self, name: str) -> None:
-        """Power off, unregister and delete a VM with its disks."""
+    def delete_vm(self, name: str) -> Path | None:
+        """Power off, unregister and delete a VM with its disks.
+
+        Returns the VM's folder if files are left in it that couldn't be deleted (for example logs a
+        stuck VirtualBox process still holds open)."""
+        folder = None if self.dry_run else self.vm_folder(name)
         if not self.dry_run and name in self.running_vms():
             self.run("controlvm", name, "poweroff")
         for attempt in range(10):  # the VM's session can take a moment to unlock after power-off
             try:
                 self.run("unregistervm", name, "--delete")
-                return
+                break
             except VBoxError:
                 if attempt == 9:
                     raise
                 time.sleep(1)
+        # VirtualBox leaves the folder behind if it can't delete everything (Logs, mostly). A new VM
+        # with the same name would land in it and fail to start, so clear it while we can.
+        for _ in range(5):
+            if not folder or not folder.exists():
+                return None
+            shutil.rmtree(folder, ignore_errors=True)
+            if folder.exists():
+                time.sleep(1)
+        return folder

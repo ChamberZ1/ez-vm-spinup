@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ezvm import catalog, core
+from ezvm import catalog, cli, core, gui  # noqa: F401  (cli, gui: at least they import)
 from ezvm.catalog import CATALOG, Release, parse_sums, pick_latest
 from ezvm.download import fetch
 from ezvm.vbox import VBox
@@ -128,6 +128,16 @@ class DryRunTests(unittest.TestCase):
     def test_windows_arm_refused(self):
         with self.assertRaises(LookupError):
             self.run_dry(core.Spec(image=CATALOG["windows"], arch="arm64"), host="arm64")
+
+
+class NamingTests(unittest.TestCase):
+    def test_free_name_skips_vms_and_leftover_folders(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "kali-2" / "Logs").mkdir(parents=True)  # left behind by a deleted VM
+            vbox = mock.Mock(dry_run=False)
+            vbox.vms.return_value = {"kali": "uuid"}
+            vbox.machine_folder.return_value = Path(d)
+            self.assertEqual(core.free_name(vbox, "kali"), "kali-3")
 
 
 class DownloadTests(unittest.TestCase):

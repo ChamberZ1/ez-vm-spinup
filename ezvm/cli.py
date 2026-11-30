@@ -129,8 +129,11 @@ def cmd_destroy(args) -> int:
         if answer.strip().lower() not in ("y", "yes"):
             print("Kept it.")
             return 1
-    vbox.delete_vm(args.name)
+    leftover = vbox.delete_vm(args.name)
     print(f"Deleted {args.name}")
+    if leftover:
+        print(f"Some files couldn't be deleted, probably because a VirtualBox process is stuck: {leftover}")
+        print("  Delete that folder after restarting your PC; ezvm won't reuse it for new VMs meanwhile.")
     return 0
 
 
