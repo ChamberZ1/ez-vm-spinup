@@ -40,7 +40,8 @@ ezvm up windows --cpus 4 --memory 8192 --disk 100 --name win-lab   # your own si
 ezvm up windows --user lab --ask-password --headless             # your own login, no window
 ezvm up --iso D:\isos\other.iso         # your own ISO
 ezvm up kali --dry-run                  # show the steps without doing them
-ezvm destroy win-lab                    # delete a VM and its disks (asks first)
+ezvm vms                                # your VMs and their names
+ezvm destroy <name>                     # delete a VM and all its files (asks first)
 ```
 
 `ezvm up --help` lists every option, including `--arch`, `--no-start` and `--time-zone`.
