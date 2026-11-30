@@ -135,7 +135,7 @@ def extract(archive: Path, dest: Path, log: Log = print) -> Path:
     log(f"Unpacking {archive.name} (this can take a few minutes)")
     if tar := _bsdtar():
         cmd = [tar, "-xf", str(archive), "-C", str(dest)]
-    elif seven := (shutil.which("7z") or shutil.which("7za")):
+    elif seven := (shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")):  # 7zz: Ubuntu's 7zip
         cmd = [seven, "x", "-y", f"-o{dest}", str(archive)]
     else:
         cmd = None

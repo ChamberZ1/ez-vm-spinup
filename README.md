@@ -4,19 +4,29 @@ One command (or a small window) to get a VM running for testing or security work
 
 ## Requirements
 
-- **VirtualBox 7.1 or newer**, from [virtualbox.org](https://www.virtualbox.org/wiki/Downloads). Linux distro repos often ship older versions.
-- **Python 3.9 or newer.** No extra packages needed.
+- **VirtualBox 7.1 or newer**, from [virtualbox.org](https://www.virtualbox.org/wiki/Downloads). Linux distro repos often ship older versions (Ubuntu 24.04's is 7.0); use Oracle's `.deb` instead.
+- **Python 3.9 or newer.** No extra Python packages needed.
 - **A Windows, Linux or macOS PC.**
 - **Disk space:** Windows needs about 8 GB to download plus up to 64 GB for the VM. Kali needs about 3 GB plus about 20 GB.
-- **Linux only, for Kali:** 7-Zip or bsdtar to unpack Kali's image (`sudo apt install 7zip`).
 
 ## Setup
 
+Windows:
+
 ```
-winget install Oracle.VirtualBox        # Windows; elsewhere use the virtualbox.org installer
+winget install Oracle.VirtualBox
 git clone https://github.com/ChamberZ1/ez-vm-spinup
 cd ez-vm-spinup
 pip install -e .
+```
+
+Linux (Debian/Ubuntu shown). Install VirtualBox from virtualbox.org first; with Secure Boot on, it asks you to enrol a key at the next reboot.
+
+```
+sudo apt install python3-tk libarchive-tools pipx   # the window, unpacking Kali, installing ezvm
+git clone https://github.com/ChamberZ1/ez-vm-spinup
+cd ez-vm-spinup
+pipx install -e . && pipx ensurepath                # or skip this and run: python3 -m ezvm
 ```
 
 ## Use
