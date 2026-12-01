@@ -2,6 +2,8 @@
 
 One command (or a small window) to get a VM running for testing or security work. It downloads the latest official image for your processor type and checks it against the publisher's SHA-256. Then it creates a VirtualBox VM sized to fit your PC, installs the OS by itself where it can, and starts it.
 
+![ezvm up kali: from the command to the Kali desktop (boot sped up)](docs/demo.gif)
+
 ## Requirements
 
 - **VirtualBox 7.1 or newer**, from [virtualbox.org](https://www.virtualbox.org/wiki/Downloads). Linux distro repos often ship older versions (Ubuntu 24.04's is 7.0); use Oracle's `.deb` instead.
